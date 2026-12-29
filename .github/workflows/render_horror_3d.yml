@@ -1,0 +1,111 @@
+name: Render 3D Blender Horror Sample (15-Job Parallel Cycles)
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Cycles Samples (24 = fast ~5m, 36 = sharper ~8m)"
+        required: false
+        default: "28"
+      resolution:
+        description: "Resolution (720x1280 = fast, 1080x1920 = Full HD Shorts)"
+        required: false
+        default: "1080x1920"
+
+# Auto-Queue: Ek video finish hote hi next queued run automatically start hoga!
+concurrency:
+  group: blender-horror-render-queue
+  cancel-in-progress: false
+
+jobs:
+  # ==========================================================================
+  # JOB 1: 15 PARALLEL BLENDER CYCLES JOBS (360 FRAMES = 15s @ 24 FPS)
+  # Each VM renders 24 frames (~4-7 minutes wall-clock total!)
+  # ==========================================================================
+  render_chunks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 4.2 LTS
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-4.2.3-linux-x64
+          key: blender-4.2.3-linux-x64-v1
+
+      - name: Install Blender 4.2 LTS (Portable Headless)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz -O /tmp/blender.tar.xz
+          tar -xf /tmp/blender.tar.xz -C ~
+          rm -f /tmp/blender.tar.xz
+
+      - name: Install system libs for Blender headless
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libx11-6 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa
+
+      - name: Render 3D Cycles Chunk (${{ matrix.chunk }})
+        run: |
+          CHUNK=${{ matrix.chunk }}
+          START=$(( CHUNK * 24 + 1 ))
+          END=$(( (CHUNK + 1) * 24 ))
+          RES="${{ github.event.inputs.resolution || '1080x1920' }}"
+          SAMPLES="${{ github.event.inputs.samples || '28' }}"
+          mkdir -p out_frames
+          echo "Rendering frames $START to $END at $RES ($SAMPLES samples)..."
+          ~/blender-4.2.3-linux-x64/blender --background --factory-startup \
+            --python scripts/scene_horror_15s.py -- \
+            --start "$START" --end "$END" --out "$(pwd)/out_frames" \
+            --res "$RES" --samples "$SAMPLES"
+          ls -lh out_frames | head -n 10
+
+      - name: Upload chunk frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: out_frames/*.png
+          retention-days: 1
+
+  # ==========================================================================
+  # JOB 2: MERGE 360 FRAMES + HINDI VOICEOVER + HORROR SFX + BGM + CAPTIONS
+  # ==========================================================================
+  merge_final_video:
+    needs: render_chunks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg, Devanagari Fonts & Python Audio Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-extra
+          pip install -q edge-tts numpy
+
+      - name: Download all 15 frame chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: all_frames
+          merge-multiple: true
+
+      - name: Generate Hindi VO + Procedural Horror SFX/BGM + Merge Final MP4
+        run: |
+          python3 scripts/build_audio_and_merge.py \
+            --frames all_frames \
+            --out final_horror_sample_15s.mp4
+          ls -lh final_horror_sample_15s.mp4
+
+      - name: Upload Final 3D Horror MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: FINAL-3D-Horror-Sample-15s
+          path: final_horror_sample_15s.mp4
+          retention-days: 7
